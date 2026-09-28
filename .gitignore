@@ -1,0 +1,21 @@
+# Rust / Tauri build output
+src-tauri/target/
+target/
+
+# Cargo lockfile is kept for binaries (this is an application)
+
+# Local configuration and secrets — never commit these
+config.json
+config.local.json
+*.local.json
+
+# Runtime / cache
+*.log
+*.pid
+*.sock
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
