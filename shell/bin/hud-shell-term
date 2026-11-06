@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# hud-shell-term — open a terminal running fish with the DSH shell agent.
+# This is the HUD/rofi -> shell direction of the HyperHud integration.
+set -euo pipefail
+
+pick_term() {
+    local t
+    for t in "$@"; do
+        if command -v "$t" >/dev/null 2>&1; then printf '%s' "$t"; return 0; fi
+    done
+    return 1
+}
+
+term="${TERMINAL:-}"
+if [ -z "$term" ]; then
+    term="$(pick_term kitty ghostty foot alacritty wezterm xterm konsole gnome-terminal || true)"
+fi
+if [ -z "$term" ]; then
+    echo "hud-shell-term: no terminal found (set \$TERMINAL or install kitty/foot/…)" >&2
+    exit 1
+fi
+
+case "$term" in
+    *wezterm)   exec "$term" start -- fish -i ;;
+    *gnome-terminal) exec "$term" -- fish -i ;;
+    *konsole)   exec "$term" -e fish -i ;;
+    *)          exec "$term" -e fish -i ;;
+esac

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# dsh-shell-run — run one English request through the DeepSeek Harness shell
+# agent using the interactive SDK front-end (lib/dsh_shell_agent.py).
+#
+# Streams the agent's work to stderr; prints the final message (a CMD:/DONE:
+# marker line) to stdout for the fish integration.
+#
+# Env: HUD_DSH_PYTHON (python with deepseek_harness), HUD_DSH_HOME,
+#      HUD_DSH_VERBOSE=1 (also stream reasoning).
+set -euo pipefail
+
+# Resolve symlinks: install.sh links this script into ~/.local/bin, and the
+# lib/ directory lives next to the real file in the repo.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+    link="$(readlink "$SELF")"
+    case "$link" in
+        /*) SELF="$link" ;;
+        *)  SELF="$(cd "$(dirname "$SELF")" && pwd)/$link" ;;
+    esac
+done
+HERE="$(cd "$(dirname "$SELF")/.." && pwd)"
+
+find_python() {
+    local c
+    if [ -n "${HUD_DSH_PYTHON:-}" ] && [ -x "$HUD_DSH_PYTHON" ]; then
+        printf '%s\n' "$HUD_DSH_PYTHON"; return 0
+    fi
+    shopt -s nullglob
+    local pats=(
+        "$HOME"/Projects/*/.venv/bin/python
+        "$HOME"/.local/share/*/venv/bin/python
+        "$HOME"/.local/share/uv/tools/*/bin/python
+    )
+    for c in "${pats[@]}"; do
+        if [ -x "$c" ] && "$c" -c 'import deepseek_harness' >/dev/null 2>&1; then
+            printf '%s\n' "$c"; return 0
+        fi
+    done
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import deepseek_harness' >/dev/null 2>&1; then
+        command -v python3; return 0
+    fi
+    return 1
+}
+
+PY="$(find_python || true)"
+if [ -z "$PY" ]; then
+    echo "dsh-shell-run: no Python with deepseek-harness-sdk found." >&2
+    echo "  set HUD_DSH_PYTHON, or: pip install deepseek-harness-sdk" >&2
+    exit 1
+fi
+
+exec "$PY" "$HERE/lib/dsh_shell_agent.py" "$@"
