@@ -96,12 +96,16 @@ fn hypr_move(x: i32, y: i32) {
 //
 // `opacity` is "active inactive". While collapsed we pass "0 0" so the pinned
 // window can never flash into view during a workspace-switch animation, and
-// restore "0.90 0.90" once it has been positioned on summon.
+// restore translucent values once it has been positioned on summon.
+//
+// Border: without this the compositor draws its normal window border around the
+// HUD, which reads as a tiled window. `border_size=0` removes it entirely.
 fn overlay_rule(opacity: &str) {
     let lua = format!(
         "hl.window_rule({{ name=\"hud-overlay\", match={{ class=\"{CLASS}\" }}, \
          float=true, no_initial_focus=true, no_follow_mouse=true, \
          focus_on_activate=false, no_shadow=true, no_anim=true, \
+         border_size=0, rounding=14, \
          opacity=\"{opacity}\" }})"
     );
     let _ = std::process::Command::new("hyprctl")
@@ -119,7 +123,7 @@ pub fn hide_for_capture() {
 }
 
 pub fn restore_after_capture() {
-    overlay_rule("0.90 0.90");
+    overlay_rule("1 1");
     set_nocapture(true);
 }
 
@@ -221,8 +225,9 @@ fn place_and_show(app: &AppHandle, state: &SharedState, observe: bool) {
 
     hypr_float();
     hypr_move(x, y);
-    // reveal only after it has been positioned
-    overlay_rule("0.90 0.90");
+    // reveal only after it has been positioned; 1.0 because the translucency
+    // lives in the stylesheet now, and double-dimming muddies the colour
+    overlay_rule("1 1");
     if let Some(win) = app.get_webview_window(WINDOW) {
         // let clicks reach the panel (click-to-type); never focus it
         let _ = win.set_ignore_cursor_events(false);

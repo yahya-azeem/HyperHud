@@ -34,7 +34,10 @@ pub fn command(utterance: &str, phrase: &str) -> Option<String> {
     }
     let spoken_words: Vec<&str> = spoken[..expected.len()].iter().map(|w| w.0.as_str()).collect();
     let expected_refs: Vec<&str> = expected.iter().map(|s| s.as_str()).collect();
-    // Apple/Speech transcribes "Jev" as "Jeff" on some systems; keep this narrow.
+    // Exact words only. Real names ("Jarvis", "Duke") survive speech-to-text
+    // intact, so fuzzy matching would only buy false triggers. The one exception
+    // kept from upstream: "Jev" is an invented name that recognisers often hear
+    // as "Jeff" (measured); use a real word as the wake phrase instead.
     let variant = expected_refs == ["hey", "jev"] && spoken_words == ["hey", "jeff"];
     if spoken_words != expected_refs && !variant {
         return None;
@@ -62,5 +65,35 @@ mod tests {
         assert_eq!(command("Hey Jeff, open Finder", "Hey Jev").as_deref(), Some("open Finder"));
         assert_eq!(command("Hey Jefferson", "Hey Jev"), None);
         assert_eq!(command("Hey Jeff", "Hey Sam"), None);
+        // a real name is matched exactly (this is why "Hey Jarvis" is the default)
+        assert_eq!(command("Hey Jarvis open Finder", "Hey Jarvis").as_deref(), Some("open Finder"));
+        assert_eq!(command("Hey Jarvis, what is on my screen", "Hey Jarvis").as_deref(), Some("what is on my screen"));
+        assert_eq!(command("Hey Darwin open Finder", "Hey Jarvis"), None);
+        assert_eq!(command("Jarvis open Finder", "Hey Jarvis"), None);
+    }
+}
+
+#[cfg(test)]
+mod regressions {
+    use super::command;
+
+    // Real whisper output captured from a phrase that straddled a chunk boundary.
+    // Overlapping windows (2s step over a 5s window) deliver the whole phrase.
+    #[test]
+    fn real_transcriptions_of_a_whole_phrase_match() {
+        assert_eq!(
+            command("Hey Jarvis opened the documents folder.", "Hey Jarvis").as_deref(),
+            Some("opened the documents folder.")
+        );
+        assert_eq!(
+            command("Hey, Jarvis opened the documents folder.", "Hey Jarvis").as_deref(),
+            Some("opened the documents folder.")
+        );
+    }
+
+    // The split the overlap is there to prevent: wake phrase alone, command gone.
+    #[test]
+    fn a_phrase_split_at_a_boundary_loses_the_command() {
+        assert_eq!(command("Hey, Jarvis, sir.", "Hey Jarvis").as_deref(), Some("sir."));
     }
 }

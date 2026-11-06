@@ -15,18 +15,15 @@ let clampedAtMax = false;
 let resizeTimer = null;
 
 // --- dynamic height -------------------------------------------------------
-// The window starts tiny (bar + input) and grows, up to a limit, as output
-// streams in. The actual resize is done by the compositor from Rust.
+// The bubble is a single 50px row; the answer area is hidden until it has
+// content. Height is measured from the panel itself, which hugs its content.
 function desiredHeight() {
+  const hasContent = outInner.textContent.trim().length > 0;
+  out.classList.toggle("has-content", hasContent);
   const cs = getComputedStyle(panelEl);
-  const v = (p) => parseFloat(cs[p]) || 0;
-  const pad = v("paddingTop") + v("paddingBottom");
-  const border = v("borderTopWidth") + v("borderBottomWidth");
-  const gap = v("rowGap") || 8;
-  const bar = document.querySelector(".bar").getBoundingClientRect().height;
-  const inputH = q.getBoundingClientRect().height;
-  const chrome = pad + border + bar + inputH + gap * 2;
-  return Math.min(chrome + outInner.getBoundingClientRect().height, maxH);
+  const border =
+    (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  return Math.min(border + panelEl.scrollHeight, maxH);
 }
 
 function scheduleResize() {
@@ -47,7 +44,6 @@ function scheduleResize() {
 
 function clearOutput() {
   outInner.textContent = "";
-  out.classList.remove("empty");
   out.scrollTop = 0;
   lastSentH = 0;
   clampedAtMax = false;
@@ -55,7 +51,6 @@ function clearOutput() {
 }
 
 function setEmpty(text) {
-  out.classList.add("empty");
   outInner.textContent = text;
   scheduleResize();
 }
@@ -68,6 +63,12 @@ listen("hud-token", (e) => {
 
 // a new read (proactive or typed) starts from a clean slate
 listen("hud-clear", () => clearOutput());
+
+// what the microphone just heard — a visible cue that voice input is working,
+// and a hint about what was mis-heard when it isn't
+listen("hud-heard", (e) => {
+  cap.textContent = e.payload;
+});
 
 listen("hud-status", (e) => {
   dot.className = "dot " + e.payload;

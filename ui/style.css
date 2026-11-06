@@ -1,11 +1,13 @@
 :root {
-  --bg: #101218;
-  --fg: #d8dee9;
-  --dim: #7b8496;
-  --accent: #5e81ac;
-  --ok: #a3be8c;
-  --warn: #d08770;
-  --err: #bf616a;
+  --bg: #16181f;
+  --bg-top: #1d2029;
+  --fg: #e2e6ef;
+  --dim: #8b93a7;
+  --accent: #7aa2f7;
+  --ok: #9ece6a;
+  --warn: #e0af68;
+  --err: #f7768e;
+  --radius: 14px;
 }
 
 * {
@@ -21,96 +23,149 @@ body {
 }
 
 body {
-  font-family: "Inter", "SF Pro Text", system-ui, sans-serif;
-  font-size: 14px;
+  font-family: "Inter", "SF Pro Text", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
   color: var(--fg);
+  -webkit-font-smoothing: antialiased;
 }
 
+/* A skinny bubble: one compact row, with the answer area tucked underneath and
+   revealed only when there is something to show. */
 #panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   width: 100vw;
-  height: 100vh;
-  padding: 14px 16px;
-  /* Opaque panel: translucency is applied by the compositor's opacity rule so
-     WebKit never has to render a partially-transparent surface (which paints
-     black on some WebKitGTK/Wayland setups). Keeps text crisp too. */
-  background: var(--bg);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  /* hug the content: the row is 50px and the answer area adds to it. The window
+     itself is resized to match (see main.js / overlay.rs), so never fill 100vh
+     here or the bubble stretches past its content. */
+  height: auto;
+  /* Clear, blue-tinted glass. Kept fairly transparent so the desktop reads
+     through; the compositor adds a little more on top. */
+  background: linear-gradient(
+    180deg,
+    rgba(38, 52, 82, 0.55),
+    rgba(24, 33, 54, 0.62)
+  );
+  border: 1px solid rgba(150, 180, 235, 0.16);
+  border-radius: var(--radius);
+  box-shadow:
+    0 1px 0 rgba(190, 210, 255, 0.07) inset,
+    0 8px 28px rgba(0, 0, 0, 0.35);
   overflow: hidden;
-  /* body is click-through; the panel itself must accept clicks to type */
+  /* html/body are click-through; the bubble itself takes clicks (click-to-type) */
   pointer-events: auto;
 }
 
-.bar {
+/* the single always-visible row */
+.row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--dim);
+  gap: 10px;
+  height: 50px;
+  min-height: 50px;
+  padding: 0 14px;
   user-select: none;
 }
 
-.capture {
-  font-variant-numeric: tabular-nums;
-  margin-left: auto;
-}
-
+/* status: the Apple voice emoji, with state shown by opacity and glow (an emoji
+   glyph can't be recoloured like an SVG, so colour is not the signal) */
 .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dim);
+  flex: 0 0 auto;
+  /* Apple Color Emoji is installed here, so the real Apple glyph renders */
+  font-family: "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Emoji", sans-serif;
+  font-size: 16px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* desaturated when idle, full strength when active */
+  filter: grayscale(0.75) opacity(0.65);
+  transition: filter 0.2s ease, transform 0.2s ease;
 }
 
-.dot.idle { background: var(--dim); }
-.dot.listening { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
-.dot.processing { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
-.dot.streaming { background: var(--accent); box-shadow: 0 0 6px var(--accent); animation: pulse 1s infinite; }
-.dot.error { background: var(--err); box-shadow: 0 0 6px var(--err); }
-.dot.stt-unavailable { background: var(--err); }
+.dot.idle { filter: grayscale(0.5) opacity(0.7); }
+.dot.listening {
+  filter: none;
+  animation: breathe 2.4s ease-in-out infinite;
+}
+.dot.processing {
+  filter: drop-shadow(0 0 5px var(--warn)) opacity(0.95);
+  animation: breathe 1.2s ease-in-out infinite;
+}
+.dot.streaming {
+  filter: none;
+  animation: pulse 1.1s ease-in-out infinite;
+}
+.dot.error { filter: grayscale(0.15) opacity(0.95) drop-shadow(0 0 5px var(--err)); }
+.dot.stt-unavailable { filter: grayscale(0.4) opacity(0.75); }
+
+@keyframes breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
 
 @keyframes pulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+  50% { opacity: 0.45; }
 }
 
+/* the input, sized tight so the bubble stays slim */
 #q {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
-  background: rgba(255, 255, 255, 0.06);
+  background: transparent;
   color: var(--fg);
-  padding: 9px 11px;
-  border-radius: 7px;
+  padding: 0;
+  font-family: inherit;
   font-size: 13px;
+  line-height: 1;
 }
 
 #q::placeholder {
   color: var(--dim);
 }
 
+/* frame/status readout, right-aligned, quiet */
+.capture {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: 40%;
+  text-overflow: ellipsis;
+}
+
+/* output area: collapsed to nothing until JS marks it as having content */
 .out {
-  flex: 1;
-  min-height: 0;
+  display: none;
   overflow-y: auto;
-  scrollbar-gutter: stable;
+  padding: 0 14px 13px 14px;
+  max-height: 480px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
   color: var(--fg);
   user-select: text;
+  scrollbar-width: thin;
 }
 
-.out.empty {
-  color: var(--dim);
-  font-style: italic;
+.out.has-content {
+  display: block;
+}
+
+/* a hairline separating the row from the answer */
+.out.has-content::before {
+  content: "";
+  display: block;
+  height: 1px;
+  margin: 0 0 11px 0;
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .out::-webkit-scrollbar {
@@ -118,8 +173,12 @@ body {
 }
 
 .out::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 3px;
+}
+
+.out::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .hidden {

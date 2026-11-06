@@ -28,10 +28,10 @@
   "hud_h": 560,
   "hud_margin": 12,
   "transcript_words_limit": 2000,
-  "hud_x_frac": 0.35,
+  "hud_x_frac": 0.3,
   "kill_key": "SUPER + SHIFT + Escape",
   "voice_commands": true,
-  "voice_wake_phrase": "Hey Jev",
+  "voice_wake_phrase": "Hey Jarvis",
   "voice_key": "SUPER + SHIFT + V",
   "blocked_keys": [
     "escape"

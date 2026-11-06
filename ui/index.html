@@ -8,11 +8,11 @@
 </head>
 <body>
   <div id="panel">
-    <div class="bar">
-      <span id="dot" class="dot idle" title="status"></span>
-      <span id="capture" class="capture" title="last frame">–</span>
+    <div class="row">
+      <span id="dot" class="dot idle" title="status" aria-label="status">🎤</span>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" />
+      <span id="capture" class="capture" title="last frame"></span>
     </div>
-    <input id="q" type="text" autocomplete="off" spellcheck="false" />
     <div id="out" class="out" aria-live="polite"><div id="outInner"></div></div>
   </div>
   <script src="main.js"></script>

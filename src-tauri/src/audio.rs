@@ -2,7 +2,7 @@ use crate::state::SharedState;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::process::{Command, Stdio};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 const BYTES_PER_SEC: usize = 16000 * 2; // 16kHz mono s16le
 const BUFFER_SECS: usize = 12;
@@ -14,8 +14,13 @@ pub fn spawn(state: SharedState, app: AppHandle) {
 fn run(state: SharedState, app: AppHandle) {
     let (src, interval) = {
         let s = state.lock().unwrap();
-        (s.config.audio_source.clone(), s.config.stt_interval_secs)
+        (s.config.audio_source.clone(), s.config.stt_interval_secs.max(1))
     };
+    // Transcribe a window of `interval` seconds but advance only half of it, so
+    // consecutive windows overlap. Without the overlap a phrase that starts just
+    // before a boundary arrives split across two chunks ("…hey" | "jarvis…") and
+    // neither matches the wake phrase — a common way commands were being missed.
+    let step = (interval / 2).max(1);
 
     let mut ring: VecDeque<u8> = VecDeque::with_capacity(BYTES_PER_SEC * BUFFER_SECS);
     let max_cap = BYTES_PER_SEC * BUFFER_SECS;
@@ -62,7 +67,7 @@ fn run(state: SharedState, app: AppHandle) {
                     }
                     since_last += n;
 
-                    if since_last >= BYTES_PER_SEC * interval as usize {
+                    if since_last >= BYTES_PER_SEC * step as usize {
                         since_last = 0;
                         // Safeguard: voice mode turns itself off after a while.
                         if crate::capture::voice_listening(&state) {
@@ -114,6 +119,18 @@ fn transcribe_chunk(state: &SharedState, ring: &VecDeque<u8>, interval: u64) -> 
     let bytes: Vec<u8> = ring.iter().skip(start).copied().collect();
     if bytes.len() < BYTES_PER_SEC {
         return None; // not enough audio yet
+    }
+
+    // Skip near-silent windows: whisper is slow, and given only room noise it
+    // invents text ("Thank you.", "you") that can look like speech. A quiet
+    // window is usually a pause between phrases rather than a missed command.
+    let peak = bytes
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    if peak < 350 {
+        return None;
     }
 
     let dir = crate::config::cache_dir();
@@ -186,6 +203,10 @@ fn handle_voice(state: &SharedState, app: &tauri::AppHandle, text: &str) {
         }
     }
     let Some(cmd) = command else { return };
+
+    // Visible cue: tell the HUD what was heard, so it's obvious when the mic and
+    // wake phrase worked (and what was mis-heard when they didn't).
+    let _ = app.emit("hud-heard", format!("heard: {} — {cmd}", text.trim()));
 
     let now = now_ms();
     {
