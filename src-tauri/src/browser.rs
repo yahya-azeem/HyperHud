@@ -14,13 +14,20 @@ pub struct PageContext {
     pub text: String,
     pub title: String,
     pub url: String,
+    pub source: String,
 }
 
 impl PageContext {
     pub fn as_prompt_block(&self) -> String {
-        let mut out = String::from(
-            "Active browser tab (accessibility tree, read-only; includes page text the screenshot may crop or miss):",
-        );
+        let mut out = if self.source == "meeting" {
+            String::from(
+                "Active meeting window (read-only; participants, chat and captions from the page/accessibility tree; the screenshot may crop them):",
+            )
+        } else {
+            String::from(
+                "Active browser tab (accessibility tree, read-only; includes page text the screenshot may crop or miss):",
+            )
+        };
         if !self.url.trim().is_empty() {
             out.push_str(&format!("\nURL: {}", self.url.trim()));
         }
@@ -45,6 +52,8 @@ struct Raw {
     title: String,
     #[serde(default)]
     url: String,
+    #[serde(default)]
+    source: String,
 }
 
 /// Locate the helper: an explicit config command, then HyperHud's installed
@@ -122,5 +131,6 @@ pub fn read(cmd: Vec<String>, max_chars: usize, timeout_ms: u64) -> Option<PageC
         text: body,
         title: parsed.title,
         url: parsed.url,
+        source: if parsed.source.is_empty() { "atspi".to_string() } else { parsed.source },
     })
 }

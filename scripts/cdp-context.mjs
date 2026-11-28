@@ -15,6 +15,40 @@ const EXPR = `(() => {
     const a = (e.alt || '').trim();
     if (a && a.toLowerCase() !== 'image') e.replaceWith(document.createTextNode(' [' + a + '] '));
   });
+  const meeting = /(zoom\.us|teams\.(microsoft|live|cloud)\.microsoft|meet\.google\.com|webex\.com)/i.test(location.host)
+    || /\b(zoom meeting|zoom webinar|microsoft teams|google meet|webex)\b/i.test(document.title);
+  let meetingText = '';
+  if (meeting) {
+    const uniq = (a) => [...new Set(a.map(s => (s || '').trim()).filter(Boolean))];
+    const pick = (sels) => {
+      const out = [];
+      for (const sel of sels) {
+        for (const el of document.querySelectorAll(sel)) {
+          const t = (el.innerText || el.getAttribute('aria-label') || '').trim();
+          if (t) out.push(t);
+        }
+      }
+      return uniq(out).slice(0, 40).join('\\n');
+    };
+    const bits = ['Meeting: ' + document.title];
+    const people = pick([
+      '[data-tid*="participant" i]', '[data-tid*="roster" i]',
+      '[aria-label*="participant" i]', '[data-participant-id]',
+      '.participants-item', '.participant-item'
+    ]);
+    if (people) bits.push('Participants:\\n' + people);
+    const chat = pick([
+      '[data-tid*="chat" i]', '[aria-label*="chat" i]', '[role="log"]',
+      '.chat-message', '.chat-item', '[class*="chat-message"]', '[class*="chat-item"]'
+    ]);
+    if (chat) bits.push('Chat:\\n' + chat);
+    const captions = pick([
+      '[data-tid*="caption" i]', '[aria-label*="caption" i]', '[aria-live]',
+      '[class*="caption"]', '[class*="subtitle"]', '[class*="transcript"]'
+    ]);
+    if (captions) bits.push('Captions / transcript:\\n' + captions);
+    meetingText = bits.join('\\n\\n').slice(0, 12000);
+  }
   const models = [];
   try {
     if (window.monaco && monaco.editor) {
@@ -39,7 +73,8 @@ const EXPR = `(() => {
   walk(clone);
   text = text.replace(/\\u00a0/g, ' ').replace(/[ \\t]+\\n/g, '\\n')
              .replace(/\\n{3,}/g, '\\n\\n').trim();
-  return { title: document.title, url: location.href, text, models };
+  if (meetingText) text = 'MEETING CONTEXT (read-only)\\n' + meetingText + '\\n\\nPAGE TEXT\\n' + text;
+  return { title: document.title, url: location.href, text, models, meeting, meetingText };
 })()`;
 
 function fail(reason) {
@@ -117,6 +152,8 @@ ws.onopen = async () => {
         url: value.url,
         text: value.text || "",
         code: (value.models || []).filter(Boolean).join("\n\n"),
+        meeting: !!value.meeting,
+        meetingText: value.meetingText || "",
       })
     );
   } catch (e) {

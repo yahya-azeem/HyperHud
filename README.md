@@ -135,6 +135,14 @@ Notes:
   `reasoning_effort: low` to the provider, hides the model's deliberation, and
   caps the answer at `max_output_tokens` (default 1600). On a code prompt this
   measured 3.2 s -> 1.3 s and removed 1,414 characters of hidden reasoning.
+- **Meetings:** Zoom, Microsoft Teams, Google Meet and Webex are read-only
+  context sources too. For web meetings the helper reads the DOM (Firefox
+  Marionette) or the accessibility tree and pulls out the meeting title,
+  participants, chat and live captions/transcript. Native Zoom/Teams windows
+  use AT-SPI; open the chat and caption panels so their text is exposed. No
+  audio or video is recorded — it only reads what is already on screen, and
+  only when you explicitly ask. Meeting content is sent to your model provider
+  like any other context; turn `browser_context` off if that is not acceptable.
 - If the active window is a browser, HyperHud also attaches the active tab's
   accessible text from AT-SPI (the tree a screen reader uses): page text below
   the fold, small type, form values, and a role-tagged outline (`<link>`,

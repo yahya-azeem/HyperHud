@@ -40,6 +40,14 @@ SPACE_RE = re.compile(r"[ \t\u00a0]+")
 URL_RE = re.compile(r"^(https?://)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(:\d+)?([/?#].*)?$", re.I)
 
 BROWSERS = ("firefox", "librewolf", "waterfox", "zen", "chromium", "chrome", "brave")
+MEETING_APPS = ("zoom", "teams", "webex", "bluejeans")
+MEETING_URL_RE = re.compile(
+    r"(zoom\.us|teams\.(?:microsoft|live|cloud)\.microsoft|meet\.google\.com|webex\.com)",
+    re.I,
+)
+MEETING_TITLE_RE = re.compile(
+    r"\b(zoom meeting|zoom webinar|microsoft teams|google meet|webex)\b", re.I
+)
 
 
 def run(cmd: list[str], timeout: float = 2.0) -> str:
@@ -56,6 +64,20 @@ def is_browser(cls: str) -> bool:
     return any(b in cls for b in BROWSERS)
 
 
+def is_meeting(cls: str, title: str = "", url: str = "") -> bool:
+    if any(app in cls for app in MEETING_APPS):
+        return True
+    if url and MEETING_URL_RE.search(url):
+        return True
+    if title and MEETING_TITLE_RE.search(title):
+        return True
+    return False
+
+
+def is_context_app(cls: str) -> bool:
+    return is_browser(cls) or any(app in cls for app in MEETING_APPS)
+
+
 def active_window() -> tuple[str, str]:
     raw = run(["hyprctl", "activewindow", "-j"])
     try:
@@ -64,7 +86,7 @@ def active_window() -> tuple[str, str]:
         return "", ""
     cls = (w.get("class") or "").lower()
     title = w.get("title") or ""
-    if is_browser(cls):
+    if is_context_app(cls):
         return cls, title
 
     # Typing in the HUD focuses the HUD, not the browser. In that one case, use
@@ -80,7 +102,7 @@ def active_window() -> tuple[str, str]:
         return "", ""
     browsers = [
         c for c in arr
-        if is_browser((c.get("class") or "").lower())
+        if is_context_app((c.get("class") or "").lower())
     ]
     if not browsers:
         return "", ""
@@ -185,6 +207,8 @@ def app_matches_class(app_name: str, cls: str) -> bool:
         return any(b in app_name for b in ("firefox", "librewolf", "waterfox", "zen"))
     if any(b in cls for b in ("chrom", "chrome", "brave")):
         return any(b in app_name for b in ("chrom", "chrome", "brave"))
+    if any(a in cls for a in MEETING_APPS):
+        return any(a in app_name for a in MEETING_APPS)
     return any(b in app_name for b in BROWSERS)
 
 
@@ -474,6 +498,40 @@ return (() => {
     const a = (e.alt || '').trim();
     if (a && a.toLowerCase() !== 'image') e.replaceWith(document.createTextNode(' [' + a + '] '));
   });
+  const meeting = /(zoom\.us|teams\.(microsoft|live|cloud)\.microsoft|meet\.google\.com|webex\.com)/i.test(location.host)
+    || /\b(zoom meeting|zoom webinar|microsoft teams|google meet|webex)\b/i.test(document.title);
+  let meetingText = '';
+  if (meeting) {
+    const uniq = (a) => [...new Set(a.map(s => (s || '').trim()).filter(Boolean))];
+    const pick = (sels) => {
+      const out = [];
+      for (const sel of sels) {
+        for (const el of document.querySelectorAll(sel)) {
+          const t = (el.innerText || el.getAttribute('aria-label') || '').trim();
+          if (t) out.push(t);
+        }
+      }
+      return uniq(out).slice(0, 40).join('\n');
+    };
+    const bits = ['Meeting: ' + document.title];
+    const people = pick([
+      '[data-tid*="participant" i]', '[data-tid*="roster" i]',
+      '[aria-label*="participant" i]', '[data-participant-id]',
+      '.participants-item', '.participant-item'
+    ]);
+    if (people) bits.push('Participants:\n' + people);
+    const chat = pick([
+      '[data-tid*="chat" i]', '[aria-label*="chat" i]', '[role="log"]',
+      '.chat-message', '.chat-item', '[class*="chat-message"]', '[class*="chat-item"]'
+    ]);
+    if (chat) bits.push('Chat:\n' + chat);
+    const captions = pick([
+      '[data-tid*="caption" i]', '[aria-label*="caption" i]', '[aria-live]',
+      '[class*="caption"]', '[class*="subtitle"]', '[class*="transcript"]'
+    ]);
+    if (captions) bits.push('Captions / transcript:\n' + captions);
+    meetingText = bits.join('\n\n').slice(0, 12000);
+  }
   const models = [];
   try {
     if (window.monaco && monaco.editor) {
@@ -498,7 +556,8 @@ return (() => {
   walk(clone);
   text = text.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n')
              .replace(/\n{3,}/g, '\n\n').trim();
-  return { title: document.title, url: location.href, text, models };
+  if (meetingText) text = 'MEETING CONTEXT (read-only)\n' + meetingText + '\n\nPAGE TEXT\n' + text;
+  return { title: document.title, url: location.href, text, models, meeting, meetingText };
 })()
 """
 
@@ -623,6 +682,8 @@ def read_dom_firefox(cls: str, title: str):
                 "url": value.get("url") or "",
                 "text": text,
                 "code": "\n\n".join(models),
+                "meeting": bool(value.get("meeting")),
+                "meeting_text": value.get("meetingText") or "",
             }
         except (OSError, RuntimeError, socket.timeout, ValueError):
             continue
@@ -678,6 +739,8 @@ def read_dom_chromium(cls: str, title: str):
             "url": data.get("url") or "",
             "text": text,
             "code": code,
+            "meeting": bool(data.get("meeting")),
+            "meeting_text": data.get("meetingText") or "",
         }
     return None
 
@@ -743,8 +806,8 @@ def main() -> int:
         cls, title = args.class_override.lower(), args.title_override
     else:
         cls, title = active_window()
-    if not any(b in cls for b in BROWSERS):
-        print(json.dumps({"ok": False, "reason": f"active window is not a browser ({cls or 'unknown'})"}))
+    if not is_context_app(cls):
+        print(json.dumps({"ok": False, "reason": f"active window is not a browser or meeting app ({cls or 'unknown'})"}))
         return 0
 
     # Prefer the page's own DOM when Firefox exposes Marionette. It carries the
@@ -768,9 +831,12 @@ def main() -> int:
         sections = [s for s in (statement, trimmed) if s.strip()]
         full = "\n\n".join(sections) + code_block
         if full.strip():
+            meeting = bool(dom.get("meeting")) or is_meeting(
+                cls, dom.get("title") or "", dom.get("url") or ""
+            )
             page = {
                 "ok": True,
-                "source": "dom",
+                "source": "meeting" if meeting else "dom",
                 "browser": cls,
                 "window": dom.get("title") or page_title(title),
                 "title": dom.get("title") or page_title(title),
@@ -811,10 +877,41 @@ def main() -> int:
                 "--force-renderer-accessibility, or tick 'Native accessibility "
                 "API support' at chrome://accessibility for this session"
             )
+        elif is_meeting(cls, title):
+            hint = (
+                "; meeting app did not expose an accessibility tree. Enable its "
+                "accessibility support, or use the web client with the chat and "
+                "captions panels open"
+            )
         print(json.dumps({"ok": False, "browser": cls, "reason": "browser did not expose an accessibility tree" + hint}))
         return 0
     if frame is None:
         print(json.dumps({"ok": False, "reason": "browser window not found"}))
+        return 0
+
+    meeting = is_meeting(cls, title)
+    if meeting and not is_browser(cls):
+        # Native Zoom/Teams: there is no page document; read the meeting
+        # window's accessible tree (participants, chat, captions if exposed).
+        text, outline, fields, truncated = extract(frame, args.max_chars)
+        text = f"Meeting: {title}\n\n" + text
+        page = {
+            "ok": True,
+            "source": "meeting",
+            "browser": cls,
+            "window": title,
+            "title": title,
+            "url": "",
+            "text": text,
+            "outline": outline,
+            "fields": fields,
+            "truncated": truncated,
+            "chars": len(text),
+        }
+        if args.text:
+            print(text)
+        else:
+            print(json.dumps(page, ensure_ascii=False))
         return 0
 
     doc, selected_tab = find_active_document(frame, title)
@@ -823,9 +920,10 @@ def main() -> int:
         return 0
 
     text, outline, fields, truncated = extract(doc, args.max_chars)
+    meeting = meeting or is_meeting(cls, selected_tab or "", page_url(frame))
     page = {
         "ok": True,
-        "source": "atspi",
+        "source": "meeting" if meeting else "atspi",
         "browser": cls,
         "window": normalize(name(frame)),
         "title": selected_tab or normalize(name(doc)),
