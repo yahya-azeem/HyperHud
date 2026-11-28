@@ -131,6 +131,34 @@ Notes:
   (`system_prompt` in config). When the screen shows code, a bug, or an error,
   it writes the complete, pasteable code instead of step-by-step guidance;
   otherwise it stays terse.
+- Speed: `fast_mode` (default true) sends `thinking: disabled` and
+  `reasoning_effort: low` to the provider, hides the model's deliberation, and
+  caps the answer at `max_output_tokens` (default 1600). On a code prompt this
+  measured 3.2 s -> 1.3 s and removed 1,414 characters of hidden reasoning.
+- If the active window is a browser, HyperHud also attaches the active tab's
+  accessible text from AT-SPI (the tree a screen reader uses): page text below
+  the fold, small type, form values, and a role-tagged outline (`<link>`,
+  `<button>`, `<entry>`). It is read-only — no focusing, clicking, selection, or
+  clipboard use — and gives the model context the JPEG frame may crop. When the
+  HUD itself has focus it falls back to the browser that was focused just
+  before, so typing in the HUD still sees the page behind it. Disable with
+  `"browser_context": false`, or tune `browser_context_max_chars` (default
+  24000) and `browser_context_timeout_ms` (default 2500). The helper lives at
+  `scripts/browser-context.py` (installed as `~/.local/bin/browser-context`).
+  When the page can be reached directly, that beats the accessibility tree.
+  Firefox: `~/.local/bin/firefox` adds `--marionette`, and the main profile's
+  `user.js` pins it to port 2829, so the helper can read the page DOM and the
+  full Monaco/CodeMirror model (HackerRank's editor is Monaco; accessibility
+  exposes one line, the model has all 88). It also lets HackerRank's public
+  challenge API supply the statement as Markdown with TeX, restoring formulas
+  that MathJax draws as SVG. Restart Firefox once for the flag to take effect.
+  Chromium: `~/.local/bin/chromium` adds `--force-renderer-accessibility` (the
+  browser must be fully quit and reopened once), which is enough for the
+  accessibility path. Full editor models in Chromium need a DevTools port:
+  the helper uses one if `HYPERHUD_CDP_PORT` is set (or 9223/9222 responds),
+  which is opt-in because a local debugging port is a larger security surface.
+  For an already-running Chromium, tick **Native accessibility API support** at
+  `chrome://accessibility`. Google Chrome and Brave work the same way.
 
 ## Computer use (Jev port)
 

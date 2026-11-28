@@ -4,10 +4,12 @@ use std::fs;
 use std::path::PathBuf;
 
 // Lightweight default: complete code over explanations, terse otherwise.
-pub const DEFAULT_SYSTEM_PROMPT: &str = "Use what's on screen. When code is involved, output the \
-complete, runnable code (the whole file or function) ready to paste — never step-by-step \
-instructions, snippets-with-ellipses, or a description of what to do. Otherwise answer briefly; \
-only explain when necessary. A screen capture of the current screen is attached as context.";
+pub const DEFAULT_SYSTEM_PROMPT: &str = "Answer immediately: no preamble, no restating the \
+question, no step-by-step deliberation. Infer the language and the standard/version from the screen \
+or the request and follow current best practices for that exact version. When code is involved, \
+output the complete, runnable file or function ready to paste — never snippets with ellipses or a \
+description of what to do. Otherwise answer in the fewest words that fully solve it. A screen \
+capture of the current screen is attached as context.";
 
 // Used when the HUD analyses on its own (on summon / new speech), no typed query.
 pub const DEFAULT_TYPESAFE_URL: &str = "https://api.typesafe.ai/v1/systemone";
@@ -72,6 +74,17 @@ pub struct Config {
     pub hud_h: f64,
     pub hud_margin: i32,
     pub transcript_words_limit: usize,
+    /// Read the active browser tab's accessible text (AT-SPI) and attach it to
+    /// the request. Read-only; never touches the page or the clipboard.
+    pub browser_context: bool,
+    /// Override the helper invocation, e.g. ["/path/to/browser-context"].
+    pub browser_context_cmd: Option<Vec<String>>,
+    pub browser_context_max_chars: usize,
+    pub browser_context_timeout_ms: u64,
+    /// Skip the model's hidden deliberation and cap the answer length: the HUD
+    /// should feel instant, not like a chat window.
+    pub fast_mode: bool,
+    pub max_output_tokens: u32,
 }
 
 impl Default for Config {
@@ -86,7 +99,7 @@ impl Default for Config {
             verify_actions: true,
             model: "deepseek-v4.1-flash".to_string(),
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
-            proactive: true,
+            proactive: false,
             proactive_on_speech: false,
             proactive_min_interval_secs: 8,
             proactive_prompt: DEFAULT_PROACTIVE_PROMPT.to_string(),
@@ -121,6 +134,12 @@ impl Default for Config {
             hud_h: 560.0,
             hud_margin: 12,
             transcript_words_limit: 2000,
+            browser_context: true,
+            browser_context_cmd: None,
+            browser_context_max_chars: 24000,
+            browser_context_timeout_ms: 4000,
+            fast_mode: true,
+            max_output_tokens: 1600,
         }
     }
 }
@@ -337,6 +356,23 @@ pub fn physical_size() -> Option<(i32, i32)> {
         }
     }
     None
+}
+
+/// Height reserved at the top by the bar (waybar layer + margins). A normal
+/// window cannot receive clicks inside that band; the collapsed chip sits
+/// just under it.
+pub fn top_reserved() -> i32 {
+    let out = run("hyprctl", &["-j", "monitors"]);
+    if let Some(out) = out {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+            if let Some(reserved) = v.get(0).and_then(|m| m.get("reserved")) {
+                if let Some(top) = reserved.get(1).and_then(|x| x.as_i64()) {
+                    return top as i32;
+                }
+            }
+        }
+    }
+    0
 }
 
 pub fn cursor_pos() -> Option<(i32, i32)> {

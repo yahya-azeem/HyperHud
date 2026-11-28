@@ -6,11 +6,13 @@
   <title>stealth-hud</title>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="hud-collapsed">
   <div id="panel">
+    <div id="dragbar" class="dragbar" title="Drag to move"></div>
     <div class="row">
-      <span id="dot" class="dot idle" title="status" aria-label="status">🎤</span>
-      <input id="q" type="text" autocomplete="off" spellcheck="false" />
+      <span id="dot" class="dot idle" title="status" aria-label="status"></span>
+      <span id="grip" class="grip" title="Drag to move">⠿</span>
+      <textarea id="q" rows="1" autocomplete="off" spellcheck="false"></textarea>
       <span id="capture" class="capture" title="last frame"></span>
     </div>
     <div id="out" class="out" aria-live="polite"><div id="outInner"></div></div>

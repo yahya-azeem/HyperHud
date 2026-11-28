@@ -1,4 +1,5 @@
 mod audio;
+mod browser;
 mod capture;
 mod command_input;
 mod config;
@@ -21,6 +22,10 @@ use state::{AppState, HudStatus, SharedState};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub fn run() {
+    if std::env::args().any(|a| a == "--hide") {
+        toggle::send_hide();
+        return;
+    }
     if std::env::args().any(|a| a == "--toggle") {
         toggle::send_toggle();
         return;
@@ -90,7 +95,15 @@ pub fn run() {
             get_transcript,
             capture_now,
             hud_resize,
-            hud_max_height
+            hud_max_height,
+            hud_position,
+            hud_move,
+            hud_move_rel,
+            hud_toggle,
+            hud_drag_start,
+            hud_drag_begin,
+            hud_drag_update,
+            hud_drag_end
         ])
         .run(tauri::generate_context!())
         .expect("error while running hyperhud");
@@ -141,7 +154,72 @@ fn capture_now(state: State<'_, SharedState>) -> Result<String, String> {
 
 #[tauri::command]
 fn hud_resize(state: State<'_, SharedState>, height: f64) -> f64 {
+    if !crate::capture::expanded(&state) {
+        return height;
+    }
+
     overlay::resize(state.inner(), height)
+}
+
+#[tauri::command]
+fn hud_position() -> Option<(i32, i32)> {
+    let p = overlay::position();
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] position {p:?}");
+    }
+    p
+}
+
+#[tauri::command]
+fn hud_toggle(app: AppHandle, state: State<'_, SharedState>) {
+    overlay::toggle(&app, state.inner());
+}
+
+#[tauri::command]
+fn hud_drag_start(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("hud") {
+        // Native compositor drag: one call, no per-frame IPC, so the pointer
+        // keeps its speed.
+        if let Err(e) = win.start_dragging() {
+            if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+                eprintln!("[hyperhud] start_dragging failed: {e}; using compositor dispatch");
+            }
+            let _ = std::process::Command::new("hyprctl")
+                .args(["eval", "hl.dispatch(hl.dsp.window.drag())"])
+                .output();
+        }
+    }
+}
+
+#[tauri::command]
+fn hud_drag_begin() {
+    overlay::drag_begin();
+}
+
+#[tauri::command]
+fn hud_drag_update() {
+    overlay::drag_update();
+}
+
+#[tauri::command]
+fn hud_drag_end() {
+    overlay::drag_end();
+}
+
+#[tauri::command]
+fn hud_move_rel(dx: i32, dy: i32) {
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] move by {dx},{dy}");
+    }
+    overlay::drag_by(dx, dy);
+}
+
+#[tauri::command]
+fn hud_move(x: i32, y: i32) {
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] drag to {x},{y}");
+    }
+    overlay::drag_to(x, y);
 }
 
 #[tauri::command]

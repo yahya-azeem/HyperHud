@@ -7,8 +7,49 @@ const q = document.getElementById("q");
 const out = document.getElementById("out");
 const outInner = document.getElementById("outInner");
 const cap = document.getElementById("capture");
+const dragbar = document.getElementById("dragbar");
+const grip = document.getElementById("grip");
 
+
+// Drag by following Hyprland's global cursor through its IPC socket. No per-
+// frame process spawns, so the pointer keeps its speed.
+let drag = null;
+
+function startDrag(e, el) {
+  if (e.button !== 0) return;
+  if (e.target.closest("#q, .out, #capture")) return;
+  e.preventDefault();
+  window.__TAURI__.window.getCurrentWindow().setFocus().catch(() => {});
+  drag = { moved: 0, raf: 0 };
+  window.addEventListener("mousemove", onDragTrack);
+  window.addEventListener("mouseup", onDragEnd, { once: true });
+  invoke("hud_drag_begin").catch(() => {});
+}
+
+function onDragTrack(e) {
+  if (!drag) return;
+  drag.moved += Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0);
+  if (drag.raf) return;
+  drag.raf = requestAnimationFrame(() => {
+    if (!drag) return;
+    drag.raf = 0;
+    invoke("hud_drag_update").catch(() => {});
+  });
+}
+
+panelEl.addEventListener("mousedown", (e) => startDrag(e, panelEl));
+
+function onDragEnd() {
+  if (!drag) return;
+  window.removeEventListener("mousemove", onDragTrack);
+  const moved = drag.moved;
+  drag = null;
+  invoke("hud_drag_end").catch(() => {});
+  void moved;
+}
 let streaming = false;
+let collapsed = true;
+document.body.classList.add("hud-collapsed");
 let maxH = 560;
 let lastSentH = 0;
 let clampedAtMax = false;
@@ -27,6 +68,7 @@ function desiredHeight() {
 }
 
 function scheduleResize() {
+  if (collapsed) return;
   if (resizeTimer) return;
   resizeTimer = setTimeout(() => {
     resizeTimer = null;
@@ -76,10 +118,15 @@ listen("hud-status", (e) => {
 
 listen("hud-visibility", (e) => {
   if (e.payload === true) {
+    collapsed = false;
+    document.body.classList.remove("hud-collapsed");
     setStatusDot("idle");
     clearOutput();
     q.focus();
+    scheduleResize();
   } else {
+    collapsed = true;
+    document.body.classList.add("hud-collapsed");
     q.blur();
   }
 });
@@ -93,7 +140,13 @@ async function setStatusDot(kind) {
   }
 }
 
+q.addEventListener("input", () => {
+  q.style.height = "auto";
+  q.style.height = Math.min(q.scrollHeight, 120) + "px";
+});
+
 q.addEventListener("keydown", async (e) => {
+  if (e.key === "Enter" && e.shiftKey) return;
   if (e.key === "Enter") {
     const text = q.value.trim();
     if (!text) return;
@@ -118,9 +171,10 @@ q.addEventListener("keydown", async (e) => {
   }
 });
 
-q.addEventListener("blur", () => {
-  if (!streaming) invoke("hud_blurred");
-});
+// Do not collapse on blur. Right-click paste, focus changes and clicking
+// another window used to hide the HUD mid-paste. Collapse explicitly with
+// Escape/toggle, or let the cursor-outside delay handle it.
+q.addEventListener("blur", () => {});
 
 q.addEventListener("focus", () => setStatusDot("idle"));
 

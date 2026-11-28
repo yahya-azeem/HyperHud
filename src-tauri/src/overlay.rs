@@ -1,4 +1,5 @@
 use crate::state::SharedState;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -45,13 +46,18 @@ fn hud_pos(
 }
 
 const HUD_MIN_H: f64 = 72.0;
+const HUD_BAR_W: i32 = 132;
+const HUD_BAR_H: i32 = 28;
+const HUD_BAR_X: i32 = 300;
+const HUD_BAR_Y: i32 = 18;
 
 // Grow/shrink the HUD to fit its content, clamped to a floor and the configured
 // max (also capped to the monitor). Width is fixed and the top edge stays put,
 // so the panel grows downward. Returns the applied height.
 pub fn resize(state: &SharedState, content_h: f64) -> f64 {
     let (w, max_h, margin, anchor, x_frac) = cfg(state);
-    let (pw, ph) = crate::capture::last_phys(state);
+    let (pw, ph) = crate::config::physical_size()
+        .unwrap_or_else(|| crate::capture::last_phys(state));
     let hi = max_h.min((ph as f64 - margin as f64 * 2.0).max(120.0));
     let h = content_h.round().clamp(HUD_MIN_H, hi) as i32;
     let w = w as i32;
@@ -78,6 +84,164 @@ pub fn max_height(state: &SharedState) -> f64 {
 // compositor resize configures outright, so geometry is driven purely by
 // Hyprland's IPC move dispatcher. Collapse parks the window fully off-screen;
 // expand returns it to the top-right corner of the physical monitor.
+// Where the user last dragged the HUD. `i32::MIN` means "not dragged yet".
+// Static so a hide/show cycle returns to the same place without touching the
+// config file.
+static DRAG_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static DRAG_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+// The chip has its own remembered spot so dragging it does not decide where
+// the expanded panel opens.
+static BAR_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static BAR_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+static DRAG_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DRAG_WIN_X: AtomicI32 = AtomicI32::new(0);
+static DRAG_WIN_Y: AtomicI32 = AtomicI32::new(0);
+static DRAG_CUR_X: AtomicI32 = AtomicI32::new(0);
+static DRAG_CUR_Y: AtomicI32 = AtomicI32::new(0);
+static DRAG_MAX_X: AtomicI32 = AtomicI32::new(0);
+static DRAG_MAX_Y: AtomicI32 = AtomicI32::new(0);
+static DRAG_BAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn drag_pos() -> Option<(i32, i32)> {
+    let x = DRAG_X.load(Ordering::Relaxed);
+    let y = DRAG_Y.load(Ordering::Relaxed);
+    if x == i32::MIN || y == i32::MIN {
+        None
+    } else {
+        Some((x, y))
+    }
+}
+
+pub fn position() -> Option<(i32, i32)> {
+    hypr_window_geom().map(|(_, _, x, y)| (x, y))
+}
+
+/// Move the window to a screen position and remember it for the next reveal.
+pub fn drag_to(x: i32, y: i32) {
+    // A short window is the collapsed chip: remember that position separately
+    // so the expanded panel keeps its own anchor.
+    if let Some((_, h, ..)) = hypr_window_geom() {
+        if h <= HUD_BAR_H + 8 {
+            BAR_X.store(x, Ordering::Relaxed);
+            BAR_Y.store(y, Ordering::Relaxed);
+            hypr_move(x, y);
+            return;
+        }
+    }
+    DRAG_X.store(x, Ordering::Relaxed);
+    DRAG_Y.store(y, Ordering::Relaxed);
+    hypr_move(x, y);
+}
+
+/// Drag by following the global cursor position. Per-event movementX feedback
+/// runs away once the window itself moves under the pointer; the compositor's
+/// cursor position does not.
+fn hypr_request(cmd: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let path = format!("{runtime}/hypr/{sig}/.socket.sock");
+    let mut sock = UnixStream::connect(path).ok()?;
+    sock.set_read_timeout(Some(Duration::from_millis(250))).ok()?;
+    sock.write_all(cmd.as_bytes()).ok()?;
+    sock.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut out = String::new();
+    sock.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+fn cursor_fast() -> Option<(i32, i32)> {
+    let out = hypr_request("cursorpos")?;
+    let (x, y) = out.trim().split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+fn move_fast(x: i32, y: i32) {
+    let _ = hypr_request(&format!(
+        "eval hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, window = \"class:{CLASS}\" }}))"
+    ));
+}
+
+pub fn drag_begin() {
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] drag begin");
+    }
+    let Some((w, h, x, y)) = hypr_window_geom() else { return };
+    let Some((cx, cy)) = cursor_fast() else { return };
+    let (pw, ph) = crate::config::physical_size().unwrap_or((1920, 1200));
+    DRAG_WIN_X.store(x, Ordering::Relaxed);
+    DRAG_WIN_Y.store(y, Ordering::Relaxed);
+    DRAG_CUR_X.store(cx, Ordering::Relaxed);
+    DRAG_CUR_Y.store(cy, Ordering::Relaxed);
+    DRAG_MAX_X.store((pw - w).max(0), Ordering::Relaxed);
+    DRAG_MAX_Y.store((ph - h).max(0), Ordering::Relaxed);
+    DRAG_BAR.store(h <= HUD_BAR_H + 8, Ordering::Relaxed);
+    DRAG_ACTIVE.store(true, Ordering::Relaxed);
+}
+
+pub fn drag_update() {
+    if !DRAG_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some((cx, cy)) = cursor_fast() else { return };
+    let dx = cx - DRAG_CUR_X.load(Ordering::Relaxed);
+    let dy = cy - DRAG_CUR_Y.load(Ordering::Relaxed);
+    let nx = (DRAG_WIN_X.load(Ordering::Relaxed) + dx)
+        .clamp(0, DRAG_MAX_X.load(Ordering::Relaxed));
+    let ny = (DRAG_WIN_Y.load(Ordering::Relaxed) + dy)
+        .clamp(0, DRAG_MAX_Y.load(Ordering::Relaxed));
+    if DRAG_BAR.load(Ordering::Relaxed) {
+        BAR_X.store(nx, Ordering::Relaxed);
+        BAR_Y.store(ny, Ordering::Relaxed);
+    } else {
+        DRAG_X.store(nx, Ordering::Relaxed);
+        DRAG_Y.store(ny, Ordering::Relaxed);
+    }
+    move_fast(nx, ny);
+}
+
+pub fn drag_end() {
+    // Remember where the compositor left it: the chip and the panel each keep
+    // their own spot across hide/show.
+    if let Some((_, h, x, y)) = hypr_window_geom() {
+        if h <= HUD_BAR_H + 8 {
+            BAR_X.store(x, Ordering::Relaxed);
+            BAR_Y.store(y, Ordering::Relaxed);
+        } else {
+            DRAG_X.store(x, Ordering::Relaxed);
+            DRAG_Y.store(y, Ordering::Relaxed);
+        }
+    }
+    DRAG_ACTIVE.store(false, Ordering::Relaxed);
+}
+
+/// Move by a pointer delta. Relative movement avoids Wayland's unreliable
+/// absolute screen coordinates and keeps the chip under the cursor.
+pub fn drag_by(dx: i32, dy: i32) {
+    let Some((_, h, x, y)) = hypr_window_geom() else { return };
+    let nx = (x + dx).max(0);
+    let ny = (y + dy).max(0);
+    if h <= HUD_BAR_H + 8 {
+        BAR_X.store(nx, Ordering::Relaxed);
+        BAR_Y.store(ny, Ordering::Relaxed);
+    } else {
+        DRAG_X.store(nx, Ordering::Relaxed);
+        DRAG_Y.store(ny, Ordering::Relaxed);
+    }
+    hypr_move(nx, ny);
+}
+
+fn bar_pos() -> Option<(i32, i32)> {
+    let x = BAR_X.load(Ordering::Relaxed);
+    let y = BAR_Y.load(Ordering::Relaxed);
+    if x == i32::MIN || y == i32::MIN {
+        None
+    } else {
+        Some((x, y))
+    }
+}
+
 fn hypr_move(x: i32, y: i32) {
     let lua = format!(
         "hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, window = \"class:{CLASS}\" }}))"
@@ -209,7 +373,10 @@ fn hypr_window_geom() -> Option<(i32, i32, i32, i32)> {
 }
 
 pub fn expand(app: &AppHandle, state: &SharedState) {
-    place_and_show(app, state, true);
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] expand");
+    }
+    place_and_show(app, state, false);
 }
 
 // Show the HUD without starting a screen read (used to display a plan).
@@ -218,10 +385,27 @@ pub fn show(app: &AppHandle, state: &SharedState) {
 }
 
 fn place_and_show(app: &AppHandle, state: &SharedState, observe: bool) {
-    let (pw, ph) = crate::capture::last_phys(state);
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] place_and_show");
+    }
+    // Mark expanded before the geometry changes: the 150 ms hitbox thread must
+    // not see "collapsed" while the window is already back at full height, or
+    // it will fold it straight back into the bar.
+    crate::capture::set_expanded(state, true);
+    let (pw, ph) = crate::config::physical_size()
+        .unwrap_or_else(|| crate::capture::last_phys(state));
     let (_, _, margin, anchor, x_frac) = cfg(state);
+    // Coming back from the 4 px bar: restore the panel width/min height first.
+    let _ = resize(state, HUD_MIN_H);
     let (w, h, ..) = hypr_window_geom().unwrap_or((200, 290, 0, 0));
-    let (x, y) = hud_pos(&anchor, pw, ph, w, h, margin, x_frac);
+    let (x, y) = match drag_pos() {
+        // A dragged position wins, clamped so a monitor change cannot strand it.
+        Some((dx, dy)) => (
+            dx.clamp(0, (pw - w).max(0)),
+            dy.clamp(0, (ph - h).max(0)),
+        ),
+        None => hud_pos(&anchor, pw, ph, w, h, margin, x_frac),
+    };
 
     hypr_float();
     hypr_move(x, y);
@@ -231,47 +415,98 @@ fn place_and_show(app: &AppHandle, state: &SharedState, observe: bool) {
     if let Some(win) = app.get_webview_window(WINDOW) {
         // let clicks reach the panel (click-to-type); never focus it
         let _ = win.set_ignore_cursor_events(false);
+        // The window starts hidden so its first frame is the chip.
+        let _ = win.show();
     }
-    crate::capture::set_expanded(state, true);
     let _ = app.emit("hud-visibility", true);
     if observe {
         // make sense of the screen on summon — no typed query needed
-        crate::llm::spawn_observe(state.clone(), app.clone(), true);
+        crate::llm::spawn_observe(state.clone(), app.clone(), false);
     }
 }
 
+fn apply_collapsed_geometry(state: &SharedState) {
+    let (pw, ph) = crate::config::physical_size()
+        .unwrap_or_else(|| crate::capture::last_phys(state));
+    let w = HUD_BAR_W;
+    let h = HUD_BAR_H;
+    // A small module-sized chip just under the bar. Inside the bar's layer
+    // band the waybar owns input, so a chip there could never be dragged.
+    // Sit on the widget row: 18 px is the top of the 28 px module inside the
+    // theme's 58 px bar, so the panel's centre matches the clock/icons.
+    let top = HUD_BAR_Y;
+    let (x, y) = match bar_pos() {
+        Some((bx, by)) => (
+            bx.clamp(0, (pw - w).max(0)),
+            // Never let the chip be dragged back under the bar's input layer.
+            by.clamp(top, (ph - h).max(0)),
+        ),
+        None => (
+            // Top-left, under the Apps module, like a native waybar module.
+            HUD_BAR_X.min((pw - w).max(0)),
+            top.min((ph - h).max(0)),
+        ),
+    };
+    overlay_rule("1 1");
+    resize_exact(w, h, x, y);
+}
+
 pub fn collapse(app: &AppHandle, state: &SharedState) {
-    let (pw, ph) = crate::capture::last_phys(state);
-    // go fully transparent first so the park move can't flash on screen
-    overlay_rule("0 0");
-    hypr_move(pw + 10, ph + 10);
-    resize(state, 0.0);
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] collapse");
+    }
+    apply_collapsed_geometry(state);
     if let Some(win) = app.get_webview_window(WINDOW) {
-        let _ = win.set_ignore_cursor_events(true);
+        // The chip must accept the pointer to be draggable.
+        let _ = win.set_ignore_cursor_events(false);
     }
     crate::capture::set_expanded(state, false);
     let _ = app.emit("hud-visibility", false);
+}
+
+// Exact geometry for the collapsed bar. `resize` clamps to the expanded
+// minimum, which is right for content but wrong for a 4 px strip.
+fn resize_exact(w: i32, h: i32, x: i32, y: i32) {
+    let lua = format!(
+        "hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {h}, window = \"class:{CLASS}\" }}))"
+    );
+    let _ = std::process::Command::new("hyprctl")
+        .args(["eval", &lua])
+        .output();
+    hypr_move(x, y);
 }
 
 // The window is created by config before the compositor maps it, so the
 // off-screen park is retried until it actually lands.
 pub fn spawn_initial_geometry(app: AppHandle, state: SharedState) {
     std::thread::spawn(move || {
-        let (pw, ph) = crate::capture::last_phys(&state);
-        for _ in 0..20 {
-            overlay_rule("0 0");
-            hypr_float();
-            hypr_move(pw + 10, ph + 10);
-            resize(&state, 0.0);
-            if let Some((_, _, x, y)) = hypr_window_geom() {
-                if x >= pw && y >= ph {
+        // Show the hidden, chip-sized window first: Hyprland cannot move an
+        // unmapped toplevel, so applying the geometry before show left it at
+        // the compositor's default centre.
+        if let Some(win) = app.get_webview_window(WINDOW) {
+            let _ = win.set_ignore_cursor_events(false);
+            let _ = win.show();
+        }
+        // Give the compositor a moment to map it before moving; an unmapped
+        // toplevel ignores the move.
+        std::thread::sleep(Duration::from_millis(250));
+        // Start folded into the bar. Never run for seconds: if the user already
+        // expanded the HUD, stop, or this thread will collapse it mid-answer.
+        for _ in 0..12 {
+            if crate::capture::expanded(&state) {
+                break;
+            }
+            apply_collapsed_geometry(&state);
+            if let Some((_, h, ..)) = hypr_window_geom() {
+                if h <= HUD_BAR_H + 2 {
                     break;
                 }
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(100));
         }
-        if let Some(win) = app.get_webview_window(WINDOW) {
-            let _ = win.set_ignore_cursor_events(true);
+        if !crate::capture::expanded(&state) {
+            apply_collapsed_geometry(&state);
+            let _ = app.emit("hud-visibility", false);
         }
     });
 }
@@ -287,16 +522,17 @@ pub fn toggle(app: &AppHandle, state: &SharedState) {
 // Re-read on demand (reread hotkey): show the overlay if hidden, then take a
 // fresh capture and analyse it without waiting for a typed query.
 pub fn reread(app: &AppHandle, state: &SharedState) {
-    if crate::capture::expanded(state) {
-        crate::llm::spawn_observe(state.clone(), app.clone(), true);
-    } else {
+    if !crate::capture::expanded(state) {
         expand(app, state);
     }
+    // This is the explicit ask (SUPER+R), so force a read even with proactive off.
+    crate::llm::spawn_observe(state.clone(), app.clone(), true);
 }
 
 pub fn spawn_hitbox(app: AppHandle, state: SharedState) {
     std::thread::spawn(move || {
         let mut outside_since: Option<Instant> = None;
+        let mut collapse_seen_since: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(150));
 
@@ -315,19 +551,29 @@ pub fn spawn_hitbox(app: AppHandle, state: SharedState) {
             if !expanded {
                 // self-healing: if the HUD is ever on-screen while collapsed
                 // (fullscreen mirror, layout shifts, workspace switches), re-park it
-                if let Some((_, _, wx, wy)) = hypr_window_geom() {
-                    if wx < pw && wy < ph {
-                        collapse(&app, &state);
-                        outside_since = None;
-                        continue;
+                if let Some((_, ah, wx, wy)) = hypr_window_geom() {
+                    // The collapsed state is a 4 px bar on screen. Only a
+                    // taller window here is a leak, and only after a grace
+                    // period: an expand sets the state and geometry over a few
+                    // milliseconds and must not be folded straight back.
+                    if wx < pw && wy < ph && ah > HUD_BAR_H + 8 {
+                        let now = Instant::now();
+                        let since = *collapse_seen_since.get_or_insert(now);
+                        if now.duration_since(since) > Duration::from_millis(1200) {
+                            collapse(&app, &state);
+                            collapse_seen_since = None;
+                            outside_since = None;
+                            continue;
+                        }
+                    } else {
+                        collapse_seen_since = None;
                     }
                 }
-                let in_hotzone = cx >= pw - 520 && cx < pw && cy >= 0 && cy < 120;
-                if in_hotzone {
-                    expand(&app, &state);
-                    outside_since = None;
-                }
+                // No hover hot zone: the collapsed chip opens on click and
+                // SUPER+R is the explicit read. A 520x120 corner zone used to
+                // expand the HUD whenever the pointer crossed the bar.
             } else {
+                collapse_seen_since = None;
                 let (px, py) = hud_pos(&anchor, pw, ph, aw, ah, margin, x_frac);
                 let in_panel =
                     cx >= px && cx <= px + aw && cy >= py && cy <= py + ah + 60;

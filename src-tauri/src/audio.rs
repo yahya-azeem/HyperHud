@@ -8,6 +8,11 @@ const BYTES_PER_SEC: usize = 16000 * 2; // 16kHz mono s16le
 const BUFFER_SECS: usize = 12;
 
 pub fn spawn(state: SharedState, app: AppHandle) {
+    // No STT command means speech input is off: do not open the microphone at
+    // all. (There has never been a speech-output path in HyperHud.)
+    if crate::capture::stt_cmd(&state).is_none() {
+        return;
+    }
     std::thread::spawn(move || run(state, app));
 }
 

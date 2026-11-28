@@ -12,8 +12,8 @@
       {
         "label": "hud",
         "title": "stealth-hud",
-        "width": 460,
-        "height": 560,
+        "width": 132,
+        "height": 28,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
@@ -23,7 +23,10 @@
         "maximizable": false,
         "minimizable": false,
         "closable": false,
-        "focus": false
+        "focus": false,
+        "visible": false,
+        "x": 300,
+        "y": 18
       }
     ],
     "security": {

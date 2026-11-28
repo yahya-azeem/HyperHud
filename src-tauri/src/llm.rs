@@ -19,7 +19,7 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
 
     // OpenCode Go is OpenAI-compatible: point at <api_base>/chat/completions and
     // send a stable session id so the gateway can route and cache the prompt.
-    let (api_key, endpoint, system_prompt, session_id) = {
+    let (api_key, endpoint, system_prompt, session_id, browser_on, browser_cmd, browser_max, browser_timeout, fast_mode, max_output_tokens) = {
         let s = state.lock().unwrap();
         (
             s.config.api_key()?,
@@ -29,7 +29,27 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
             ),
             s.config.system_prompt.clone(),
             s.session_id.clone(),
+            s.config.browser_context,
+            s.config.browser_context_cmd.clone(),
+            s.config.browser_context_max_chars,
+            s.config.browser_context_timeout_ms,
+            s.config.fast_mode,
+            s.config.max_output_tokens,
         )
+    };
+
+    // Read the active browser tab in a blocking task: AT-SPI needs a round trip
+    // through D-Bus and must never stall the async runtime.
+    let page = if browser_on {
+        let cmd = browser_cmd.unwrap_or_else(crate::browser::default_cmd);
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::browser::read(cmd, browser_max, browser_timeout)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
     };
 
     crate::capture::set_status(&state, crate::state::HudStatus::Processing);
@@ -49,11 +69,37 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
         transcript
     };
 
+    let page_block = page
+        .as_ref()
+        .map(|p| p.as_prompt_block())
+        .unwrap_or_default();
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        match &page {
+            Some(p) => eprintln!(
+                "[hyperhud] browser context: {} chars, {}",
+                p.text.len(),
+                p.title
+            ),
+            None => eprintln!("[hyperhud] browser context: none"),
+        }
+    }
+    let prompt_text = if page_block.is_empty() {
+        format!(
+            "Conversation Transcript:\n{}\n\nUser Query: {}",
+            transcript_block, query
+        )
+    } else {
+        format!(
+            "{}\n\nConversation Transcript:\n{}\n\nUser Query: {}",
+            page_block, transcript_block, query
+        )
+    };
+
     let user_content = if let Some(frame) = &capture {
         serde_json::json!([
             {
                 "type": "text",
-                "text": format!("Conversation Transcript:\n{}\n\nUser Query: {}", transcript_block, query)
+                "text": prompt_text
             },
             {
                 "type": "image_url",
@@ -66,7 +112,7 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
         serde_json::json!([
             {
                 "type": "text",
-                "text": format!("Conversation Transcript:\n{}\n\nUser Query: {}", transcript_block, query)
+                "text": prompt_text
             }
         ])
     };
@@ -76,15 +122,25 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
         serde_json::json!({ "role": "user", "content": user_content }),
     ];
 
+    let mut payload = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+        "max_tokens": max_output_tokens
+    });
+    if fast_mode {
+        // The provider accepts both forms; `thinking` is the one that actually
+        // removes the hidden chain-of-thought on this model.
+        payload["thinking"] = serde_json::json!({ "type": "disabled" });
+        payload["reasoning_effort"] = serde_json::json!("low");
+    }
+
+    let started = std::time::Instant::now();
     let client = reqwest::Client::new();
     let resp = client
         .post(&endpoint)
         .headers(headers)
-        .json(&serde_json::json!({
-            "model": model,
-            "messages": messages,
-            "stream": true
-        }))
+        .json(&payload)
         .send()
         .await
         .map_err(|e| format!("request failed: {}", e))?;
@@ -129,6 +185,9 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
                             return Ok(()); // superseded or killed
                         }
                         drop(s);
+                        if answer.is_empty() && std::env::var_os("HYPERHUD_DEBUG").is_some() {
+                            eprintln!("[hyperhud] first token {} ms", started.elapsed().as_millis());
+                        }
                         answer.push_str(&delta);
                         let _ = app.emit("hud-token", delta);
                     }
@@ -141,6 +200,9 @@ pub async fn ask(state: SharedState, app: AppHandle, query: String) -> Result<()
         }
     }
 
+    if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+        eprintln!("[hyperhud] answered in {} ms", started.elapsed().as_millis());
+    }
     crate::capture::set_status(&state, crate::state::HudStatus::Idle);
 
     let exchange = serde_json::json!([
@@ -175,11 +237,8 @@ fn parse_delta(data: &str) -> Option<String> {
             return Some(text.to_string());
         }
     }
-    if let Some(reasoning) = delta.get("reasoning").and_then(|c| c.as_str()) {
-        if !reasoning.is_empty() {
-            return Some(reasoning.to_string());
-        }
-    }
+    // Hidden deliberation is deliberately not shown: the HUD is for answers,
+    // not a transcript of the model thinking to itself.
     None
 }
 
@@ -191,8 +250,11 @@ pub fn spawn_observe(state: SharedState, app: AppHandle, force: bool) {
     let now = now_ms();
     let prompt = {
         let mut s = state.lock().unwrap();
-        if !s.config.proactive {
+        if !s.config.proactive && !force {
             return;
+        }
+        if std::env::var_os("HYPERHUD_DEBUG").is_some() {
+            eprintln!("[hyperhud] observe force={force}");
         }
         if matches!(
             s.status,

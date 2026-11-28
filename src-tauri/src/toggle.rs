@@ -26,6 +26,7 @@ pub fn spawn(state: SharedState, app: tauri::AppHandle) {
                     let _ = stream.read_to_end(&mut buf);
                     let _ = stream.write_all(b"ok");
                     match buf.first() {
+                        Some(b'h') => crate::overlay::collapse(&app, &state),
                         Some(b'r') => crate::overlay::reread(&app, &state),
                         Some(b'p') => {
                             let text = String::from_utf8_lossy(&buf[1..]).to_string();
@@ -82,6 +83,10 @@ fn send(cmd: u8, payload: &[u8]) {
 
 pub fn send_toggle() {
     send(b't', b"");
+}
+
+pub fn send_hide() {
+    send(b'h', b"");
 }
 
 pub fn send_reread() {
