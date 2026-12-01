@@ -48,6 +48,8 @@ function onDragEnd() {
   void moved;
 }
 let streaming = false;
+let answerRaw = "";
+let renderTimer = null;
 let collapsed = true;
 document.body.classList.add("hud-collapsed");
 let maxH = 560;
@@ -59,7 +61,8 @@ let resizeTimer = null;
 // The bubble is a single 50px row; the answer area is hidden until it has
 // content. Height is measured from the panel itself, which hugs its content.
 function desiredHeight() {
-  const hasContent = outInner.textContent.trim().length > 0;
+  const hasContent =
+    outInner.childNodes.length > 0 || outInner.textContent.trim().length > 0;
   out.classList.toggle("has-content", hasContent);
   const cs = getComputedStyle(panelEl);
   const border =
@@ -85,6 +88,13 @@ function scheduleResize() {
 }
 
 function clearOutput() {
+  if (renderTimer) {
+    clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+  answerRaw = "";
+  streaming = false;
+  out.classList.remove("rendered");
   outInner.textContent = "";
   out.scrollTop = 0;
   lastSentH = 0;
@@ -93,14 +103,68 @@ function clearOutput() {
 }
 
 function setEmpty(text) {
+  answerRaw = "";
+  out.classList.remove("rendered");
   outInner.textContent = text;
   scheduleResize();
 }
 
+// Render the finished answer. Markdown first, then math, so \frac, \(…\)
+// and $$…$$ become real notation instead of literal TeX in the HUD.
+function renderAnswer() {
+  if (renderTimer) {
+    clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+  const raw = answerRaw.trim();
+  if (!raw) return;
+  try {
+    // Markdown eats the backslash in \( and \), and \[ \]. Hide those
+    // delimiters behind private-use characters while Markdown runs, then put
+    // them back before KaTeX sees the text.
+    const tokens = [
+      ["\\(", "\uE000"],
+      ["\\)", "\uE001"],
+      ["\\[", "\uE002"],
+      ["\\]", "\uE003"],
+    ];
+    let protectedRaw = raw;
+    for (const [delim, token] of tokens) {
+      protectedRaw = protectedRaw.split(delim).join(token);
+    }
+    const html = marked.parse(protectedRaw, { gfm: true, breaks: true });
+    let clean = DOMPurify.sanitize(html);
+    for (const [delim, token] of tokens) {
+      clean = clean.split(token).join(delim);
+    }
+    outInner.innerHTML = clean;
+    renderMathInElement(outInner, {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "\\[", right: "\\]", display: true },
+        { left: "\\(", right: "\\)", display: false },
+        { left: "$", right: "$", display: false },
+      ],
+      throwOnError: false,
+      strict: false,
+      trust: false,
+    });
+    out.classList.add("rendered");
+    streaming = false;
+    scheduleResize();
+  } catch (err) {
+    console.warn("render:", err);
+  }
+}
+
 listen("hud-token", (e) => {
   streaming = true;
-  outInner.textContent += e.payload;
+  answerRaw += e.payload;
+  out.classList.remove("rendered");
+  outInner.textContent = answerRaw;
   scheduleResize();
+  if (renderTimer) clearTimeout(renderTimer);
+  renderTimer = setTimeout(renderAnswer, 500);
 });
 
 // a new read (proactive or typed) starts from a clean slate
@@ -162,6 +226,7 @@ q.addEventListener("keydown", async (e) => {
     }
     try {
       await invoke("ask_llm", { query: text });
+      renderAnswer();
       setStatusDot("idle");
     } catch (err) {
       setEmpty(String(err));
