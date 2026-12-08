@@ -243,6 +243,14 @@ q.addEventListener("blur", () => {});
 
 q.addEventListener("focus", () => setStatusDot("idle"));
 
+// Never let Ctrl+Q / Cmd+Q close the overlay while it has focus.
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "q") {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+
 invoke("hud_max_height")
   .then((h) => {
     maxH = h;
